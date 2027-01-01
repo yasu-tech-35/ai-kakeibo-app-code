@@ -1,0 +1,89 @@
+// firestore.rules
+// Firestore のアクセス権（誰がどのデータを読み書きできるか）を定義するファイルです。
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // -----------------------------------------
+    // 共通ヘルパー関数
+    // -----------------------------------------
+
+    // ログイン済みかどうかを判定
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // アクセス先パスの {userId} が、ログイン本人の uid と一致するか判定
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // 取引データ（transactions）の簡易バリデーション（不正データの保存を防止）
+    function isValidTransaction(data) {
+      return data.type in ['income', 'expense', 'transfer']
+        && data.amount is number && data.amount > 0
+        && data.yearMonth is string && data.yearMonth.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.accountId is string
+        && data.source in ['manual', 'ocr', 'chat'];
+    }
+
+    // -----------------------------------------
+    // ユーザーごとのデータ領域
+    // -----------------------------------------
+    match /users/{userId} {
+      // ユーザー設定ドキュメントは本人のみ読み書き可能
+      allow read, write: if isOwner(userId);
+
+      // カテゴリマスタ（本人のみ読み書き可能）
+      match /categories/{categoryId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // 口座マスタ（本人のみ読み書き可能）
+      match /accounts/{accountId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // 有価証券明細（本人のみ読み書き可能）
+      match /holdings/{holdingId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      // 取引履歴（作成・更新時は型と値のバリデーションも実施）
+      match /transactions/{txId} {
+        allow read, delete: if isOwner(userId);
+        allow create, update: if isOwner(userId)
+          && isValidTransaction(request.resource.data);
+      }
+
+      // 自然言語チャット履歴（本人のみ読み書き可能）
+      match /chat_logs/{messageId} {
+        allow read, create, update, delete: if isOwner(userId);
+      }
+
+      // 月末資産スナップショット・月次診断・年次診断レポート
+      // 読み取りは本人のみ許可し、書き込みはサーバー側（Cloud Functions Admin SDK）に限定します。
+      // これによりブラウザ側からの改ざんを防げます。
+      match /asset_snapshots/{yearMonth} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+      match /monthly_reports/{yearMonth} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+      match /yearly_reports/{year} {
+        allow read: if isOwner(userId);
+        allow write: if false;
+      }
+    }
+
+    // -----------------------------------------
+    // 上記以外のパスはすべてデフォルトで拒否（安全側の設計）
+    // -----------------------------------------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
